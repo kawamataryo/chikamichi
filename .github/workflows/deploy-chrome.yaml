@@ -39,5 +39,5 @@ jobs:
       - name: Publish to Chrome Web Store
         uses: PlasmoHQ/bpp@v3
         with:
-          keys: ${{ secrets.BPP_KEYS || secrets.SUBMIT_KEYS }}
+          keys: ${{ secrets.BPP_KEYS }}
           chrome-file: build/chrome-mv3-prod.zip
