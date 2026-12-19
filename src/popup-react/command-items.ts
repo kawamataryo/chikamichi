@@ -8,7 +8,7 @@ import {
   SEARCH_RESULT_LIMIT,
   SEARCH_TARGET_REGEX,
 } from "~/constants";
-import type { FavoriteItemRecord } from "~/core/storage";
+import { type FavoriteItemRecord, normalizeLearningQuery } from "~/core/storage";
 import { getFavoritePageCommandId } from "~/popup-react/favorites";
 import type { ActionItem, SearchCollections } from "~/popup-react/types";
 import {
@@ -43,6 +43,7 @@ type CommandPageItem = {
   faviconUrl: string;
   id: string;
   kind: "page";
+  learningQuery?: string;
   ranking: CommandRanking;
   searchResult: SearchResult;
   source: CommandPageSource;
@@ -113,7 +114,7 @@ type BuildCommandItemsInput = {
 type CommandExecutionContext = {
   browserSearch: (query: string, inNewTab?: boolean) => Promise<void>;
   inNewTab: boolean;
-  openResult: (item: SearchResult, inNewTab: boolean) => Promise<void>;
+  openResult: (item: SearchResult, inNewTab: boolean, learningQuery?: string) => Promise<void>;
 };
 
 type ActionSearchDocument = ActionItem & {
@@ -297,7 +298,11 @@ export function toNavigableUrl(rawQuery: string) {
   return null;
 }
 
-function toPageCommandItem(item: SearchResult, openStatsLookup?: OpenStatsLookup): CommandPageItem {
+function toPageCommandItem(
+  item: SearchResult,
+  openStatsLookup?: OpenStatsLookup,
+  learningQuery?: string,
+): CommandPageItem {
   const reasons: CommandReason[] = [
     item.title ? "title-match" : "url-match",
     ...getOpenStatsReason(item, openStatsLookup),
@@ -312,6 +317,7 @@ function toPageCommandItem(item: SearchResult, openStatsLookup?: OpenStatsLookup
     faviconUrl: item.faviconUrl,
     id: getPageCommandId(item),
     kind: "page",
+    learningQuery,
     ranking: {
       baseScore: commandScore(item.score),
       finalScore: commandScore(item.score),
@@ -394,13 +400,16 @@ function getPageCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedC
 
   const getPageIndex = input.getPageIndex ?? createPageIndexLookup(input.collections);
   const fuseIndex = getPageIndex(parsedQuery.target);
+  const learningQuery = normalizeLearningQuery(parsedQuery.rawQuery);
   const searchResults = sortAndFormatSearchResult(searchPages(fuseIndex, parsedQuery.searchQuery), {
     favoriteLookup: input.favoriteLookup,
+    learningQuery,
     openStatsLookup: input.openStatsLookup,
+    query: parsedQuery.searchQuery,
     recentContext: input.recentContext,
   });
 
-  return searchResults.map((item) => toPageCommandItem(item, input.openStatsLookup));
+  return searchResults.map((item) => toPageCommandItem(item, input.openStatsLookup, learningQuery));
 }
 
 function toActionCommandItem(
@@ -643,7 +652,7 @@ export function buildCommandItems(input: BuildCommandItemsInput) {
 
 export async function executeCommand(item: CommandItem, context: CommandExecutionContext) {
   if (item.kind === "page") {
-    await context.openResult(item.searchResult, context.inNewTab);
+    await context.openResult(item.searchResult, context.inNewTab, item.learningQuery);
     return;
   }
 

@@ -7,7 +7,6 @@ import {
   type FavoriteItemRecord,
   type OpenStatsRecord,
   getOpenStats,
-  recordOpenedUrl,
 } from "~/core/storage";
 import {
   HISTORY_INITIAL_FETCH_LIMIT,
@@ -159,18 +158,10 @@ export function SearchPage({
     () => new Set(favoriteItems.map((item) => `${item.url}::${item.title}`)),
     [favoriteItems],
   );
+  const incognito = browser.extension?.inIncognitoContext || activeTab?.incognito;
   const openStatsLookup = useMemo(
-    () =>
-      new Map(
-        openStats.map((item) => [
-          item.url,
-          {
-            lastOpenedAt: item.lastOpenedAt,
-            openCount: item.openCount,
-          },
-        ]),
-      ),
-    [openStats],
+    () => (incognito ? undefined : new Map(openStats.map((item) => [item.url, item]))),
+    [incognito, openStats],
   );
   const recentContext = useMemo(() => {
     const activeHostname = getHostname(activeTab?.url);
@@ -258,7 +249,9 @@ export function SearchPage({
       })
       .catch(reportError);
 
-    measureAsync("load-open-stats", getOpenStats).then(setOpenStats).catch(reportError);
+    if (!browser.extension?.inIncognitoContext) {
+      measureAsync("load-open-stats", getOpenStats).then(setOpenStats).catch(reportError);
+    }
 
     inputRef.current?.focus();
 
@@ -569,41 +562,25 @@ export function SearchPage({
     [changeSelectedItem],
   );
 
-  const updateOpenStats = useCallback(async (url: string) => {
-    try {
-      await recordOpenedUrl(url);
-      setOpenStats(await getOpenStats());
-    } catch (error) {
-      reportError(error);
-    }
-  }, []);
-
   const openResult = useCallback(
-    async (item: SearchResult, inNewTab: boolean) => {
+    async (item: SearchResult, inNewTab: boolean, learningQuery?: string) => {
+      const selection = incognito ? undefined : { query: learningQuery };
       if (item.tabId !== undefined) {
         await sendToBackground({
-          body: {
-            tabId: item.tabId,
-          },
+          body: { selection, tabId: item.tabId },
           name: "change-current-tab",
         });
-        updateOpenStats(item.url).catch(reportError);
         return;
       }
 
-      const messageName = shouldOpenInNewTab(settings.openLinkInCurrentTab, inNewTab)
-        ? "open-new-tab-page"
-        : "update-current-page";
-
       await sendToBackground({
-        body: {
-          url: item.url,
-        },
-        name: messageName,
+        body: { selection, url: item.url },
+        name: shouldOpenInNewTab(settings.openLinkInCurrentTab, inNewTab)
+          ? "open-new-tab-page"
+          : "update-current-page",
       });
-      updateOpenStats(item.url).catch(reportError);
     },
-    [settings.openLinkInCurrentTab, updateOpenStats],
+    [incognito, settings.openLinkInCurrentTab],
   );
 
   const browserSearch = useCallback(
@@ -620,7 +597,6 @@ export function SearchPage({
           },
           name: messageName,
         });
-        updateOpenStats(navigationUrl).catch(reportError);
         return;
       }
 
@@ -646,7 +622,7 @@ export function SearchPage({
         text: query,
       });
     },
-    [settings.openLinkInCurrentTab, updateOpenStats],
+    [settings.openLinkInCurrentTab],
   );
 
   const toggleFavorite = useCallback(async () => {
@@ -731,17 +707,6 @@ export function SearchPage({
     [],
   );
 
-  const openSearchResultItem = useCallback(
-    async (item: SearchResult) => {
-      if (opening) {
-        return;
-      }
-
-      await runOpeningCommand(() => openResult(item, false));
-    },
-    [openResult, opening, runOpeningCommand],
-  );
-
   const toggleFavoriteItem = useCallback(
     (item: SearchResult) => {
       setSelectedKey(getPageCommandId(item));
@@ -769,28 +734,17 @@ export function SearchPage({
     : noopReorderFavoriteItem;
 
   const runCommandItem = useCallback(
-    (item: (typeof commandItems)[number]) => {
+    (item: (typeof commandItems)[number], inNewTab = false) => {
       if (opening) {
         return;
       }
 
-      const closesPopup = item.kind === "page" || item.kind === "browser-search";
-      if (closesPopup) {
-        runOpeningCommand(() =>
-          executeCommand(item, {
-            browserSearch,
-            inNewTab: false,
-            openResult,
-          }),
-        ).catch(reportError);
-        return;
+      const run = () => executeCommand(item, { browserSearch, inNewTab, openResult });
+      if (item.kind === "action") {
+        run().catch(reportError);
+      } else {
+        runOpeningCommand(run).catch(reportError);
       }
-
-      executeCommand(item, {
-        browserSearch,
-        inNewTab: false,
-        openResult,
-      }).catch(reportError);
     },
     [browserSearch, openResult, opening, runOpeningCommand],
   );
@@ -869,7 +823,7 @@ export function SearchPage({
     }
   };
 
-  const handleEnterKey = async (event: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleEnterKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
     event.preventDefault();
 
     if (opening) {
@@ -885,27 +839,7 @@ export function SearchPage({
       activeCommandItems[0];
 
     if (item) {
-      const closesPopup = item.kind === "page" || item.kind === "browser-search";
-      if (closesPopup) {
-        await runOpeningCommand(() =>
-          executeCommand(item, {
-            browserSearch,
-            inNewTab: event.ctrlKey || event.metaKey,
-            openResult,
-          }),
-        );
-        return;
-      }
-
-      try {
-        await executeCommand(item, {
-          browserSearch,
-          inNewTab: event.ctrlKey || event.metaKey,
-          openResult,
-        });
-      } catch (error) {
-        reportError(error);
-      }
+      runCommandItem(item, event.ctrlKey || event.metaKey);
     }
   };
 
@@ -989,7 +923,7 @@ export function SearchPage({
     }
 
     if (event.key === "Enter") {
-      await handleEnterKey(event);
+      handleEnterKey(event);
       return;
     }
 
@@ -1019,7 +953,6 @@ export function SearchPage({
           favoriteReorderEnabled={favoriteReorderEnabled}
           handleFavoriteDragStateChange={handleFavoriteDragStateChange}
           handlePointerSelection={handlePointerSelection}
-          openSearchResultItem={openSearchResultItem}
           opening={opening}
           reorderFavoriteItem={stableReorderFavoriteItem}
           resultRefs={resultRefs}

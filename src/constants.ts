@@ -14,11 +14,19 @@ export const SEARCH_RESULT_LIMIT = 100;
 export const OPEN_STATS_CONFIG = {
   // Maximum learned URL records kept for ranking.
   limit: 500,
+  queryLimit: 8,
+  queryWindowMs: ONE_DAY_MS * 30,
   // Storage key for learned URL open stats.
   storageKey: "chikamichi-open-stats",
 } as const;
 
 export const SEARCH_RANKING_CONFIG = {
+  exactTitleBoost: 0.06,
+  hostnamePrefixBoost: {
+    max: 0.4,
+    scoreFraction: 0.9,
+    shallowPathMax: 0.06,
+  },
   openStatsBoost: {
     // Maximum boost from repeated opens.
     frequencyMax: 0.036,
@@ -30,6 +38,10 @@ export const SEARCH_RANKING_CONFIG = {
     recencyMax: 0.024,
     // Time window where recent opens affect ranking.
     recencyWindowMs: ONE_DAY_MS * 30,
+  },
+  queryBoost: {
+    max: 0.1,
+    perSelection: 0.025,
   },
   // Boost for hosts seen in the current session.
   recentHostnameBoost: 0.025,
