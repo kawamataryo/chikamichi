@@ -9,6 +9,7 @@ import {
   SEARCH_TARGET_REGEX,
 } from "~/constants";
 import type { FavoriteItemRecord } from "~/core/storage";
+import { getFavoritePageCommandId } from "~/popup-react/favorites";
 import type { ActionItem, SearchCollections } from "~/popup-react/types";
 import {
   type OpenStatsLookup,
@@ -104,7 +105,8 @@ type BuildCommandItemsInput = {
   openStatsLookup?: OpenStatsLookup;
   query: string;
   recentContext?: RecentContextBoost;
-  searchIndexes?: CommandSearchIndexes;
+  actionIndex?: Fuse<ActionSearchDocument>;
+  getPageIndex?: (target: ParsedCommandQuery["target"]) => Fuse<SearchItem>;
   searchEngine: SearchEngineState;
 };
 
@@ -116,14 +118,6 @@ type CommandExecutionContext = {
 
 type ActionSearchDocument = ActionItem & {
   searchTerm: string;
-};
-
-export type CommandSearchIndexes = {
-  actions: Fuse<ActionSearchDocument>;
-  bookmarks: Fuse<SearchItem>;
-  histories: Fuse<SearchItem>;
-  tabs: Fuse<SearchItem>;
-  all: Fuse<SearchItem>;
 };
 
 const ACTION_SEARCH_OPTIONS = {
@@ -164,19 +158,6 @@ function commandScore(score?: number) {
   return score ?? 0;
 }
 
-function createSearchFuseIndex(items: SearchItem[]) {
-  return new Fuse(items, FUSE_OPTIONS);
-}
-
-function toSearchResult(item: SearchItem): SearchResult {
-  return {
-    ...item,
-    isFavorite: false,
-    matchedWord: "",
-    score: 0,
-  };
-}
-
 function toFavoriteResult(item: FavoriteItemRecord): SearchResult {
   return {
     ...item,
@@ -199,18 +180,18 @@ function getPageBadge(type: CommandPageSource) {
   return "History";
 }
 
-function getResultKey(
-  item: Pick<SearchResult, "bookmarkId" | "lastVisitTime" | "tabId" | "title" | "type" | "url">,
-) {
+export function getPageCommandId(item: SearchResult) {
   if (item.type === SEARCH_ITEM_TYPE.TAB && item.tabId !== undefined) {
-    return `${item.type}:${item.tabId}:${item.title}:${item.url}`;
+    return `page:${item.type}:${item.tabId}:${item.title}:${item.url}`;
   }
 
   if (item.type === SEARCH_ITEM_TYPE.BOOKMARK && item.bookmarkId) {
-    return `${item.type}:${item.bookmarkId}:${item.title}:${item.url}`;
+    return `page:${item.type}:${item.bookmarkId}:${item.title}:${item.url}`;
   }
 
-  return `${item.type}:${item.lastVisitTime ?? ""}:${item.title}:${item.url}`;
+  return item.lastVisitTime === undefined
+    ? getFavoritePageCommandId(item)
+    : `page:${item.type}:${item.lastVisitTime}:${item.title}:${item.url}`;
 }
 
 function getActionKey(item: ActionItem) {
@@ -253,49 +234,32 @@ function getSearchTarget(query: string): ParsedCommandQuery["target"] {
   return "all";
 }
 
-function getTargetItems(collections: SearchCollections, target: ParsedCommandQuery["target"]) {
-  if (target === "bookmarks") {
-    return collections.bookmarks;
-  }
-
-  if (target === "histories") {
-    return collections.histories;
-  }
-
-  if (target === "tabs") {
-    return collections.tabs;
-  }
-
-  return [...collections.histories, ...collections.bookmarks, ...collections.tabs];
-}
-
-export function createCommandSearchIndexes(
+export function createPageIndexLookup(
   collections: SearchCollections,
-  actionItems: ActionItem[],
-): CommandSearchIndexes {
-  return {
-    actions: new Fuse(actionItems.map(toActionSearchDocument), ACTION_SEARCH_OPTIONS),
-    all: createSearchFuseIndex(getTargetItems(collections, "all")),
-    bookmarks: createSearchFuseIndex(collections.bookmarks),
-    histories: createSearchFuseIndex(collections.histories),
-    tabs: createSearchFuseIndex(collections.tabs),
+  onBuild?: (duration: number) => void,
+) {
+  const indexes: Partial<Record<ParsedCommandQuery["target"], Fuse<SearchItem>>> = {};
+
+  return (target: ParsedCommandQuery["target"]) => {
+    const existing = indexes[target];
+    if (existing) {
+      return existing;
+    }
+
+    const startedAt = performance.now();
+    const items =
+      target === "all"
+        ? [...collections.histories, ...collections.bookmarks, ...collections.tabs]
+        : collections[target];
+    const index = new Fuse(items, FUSE_OPTIONS);
+    indexes[target] = index;
+    onBuild?.(performance.now() - startedAt);
+    return index;
   };
 }
 
-function getTargetIndex(indexes: CommandSearchIndexes, target: ParsedCommandQuery["target"]) {
-  if (target === "bookmarks") {
-    return indexes.bookmarks;
-  }
-
-  if (target === "histories") {
-    return indexes.histories;
-  }
-
-  if (target === "tabs") {
-    return indexes.tabs;
-  }
-
-  return indexes.all;
+export function createActionSearchIndex(actionItems: ActionItem[]) {
+  return new Fuse(actionItems.map(toActionSearchDocument), ACTION_SEARCH_OPTIONS);
 }
 
 function isActionVerbQuery(searchQuery: string) {
@@ -346,7 +310,7 @@ function toPageCommandItem(item: SearchResult, openStatsLookup?: OpenStatsLookup
   return {
     badge: getPageBadge(item.type),
     faviconUrl: item.faviconUrl,
-    id: `page:${getResultKey(item)}`,
+    id: getPageCommandId(item),
     kind: "page",
     ranking: {
       baseScore: commandScore(item.score),
@@ -364,6 +328,12 @@ function getInitialPageCommandItems(
   input: BuildCommandItemsInput,
   parsedQuery: ParsedCommandQuery,
 ) {
+  const toSearchResult = (item: SearchItem): SearchResult => ({
+    ...item,
+    isFavorite: input.favoriteLookup.has(`${item.url}::${item.title}`),
+    matchedWord: "",
+    score: 0,
+  });
   const favoriteItems = (input.favoriteItems ?? []).map(toFavoriteResult);
   let results: SearchResult[] = favoriteItems;
 
@@ -400,9 +370,8 @@ function getPageCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedC
     return getInitialPageCommandItems(input, parsedQuery);
   }
 
-  const indexes =
-    input.searchIndexes ?? createCommandSearchIndexes(input.collections, input.actionItems);
-  const fuseIndex = getTargetIndex(indexes, parsedQuery.target);
+  const getPageIndex = input.getPageIndex ?? createPageIndexLookup(input.collections);
+  const fuseIndex = getPageIndex(parsedQuery.target);
   const searchResults = sortAndFormatSearchResult(
     fuseIndex.search(parsedQuery.searchQuery, {
       limit: SEARCH_RESULT_LIMIT,
@@ -442,10 +411,6 @@ function toActionCommandItem(
 }
 
 function getActionCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedCommandQuery) {
-  const indexes =
-    input.searchIndexes ?? createCommandSearchIndexes(input.collections, input.actionItems);
-  const documents = input.actionItems.map(toActionSearchDocument);
-
   if (!parsedQuery.searchQuery) {
     const favoriteActions = (input.favoriteActionIds ?? [])
       .map((id, index) => {
@@ -457,7 +422,7 @@ function getActionCommandItems(input: BuildCommandItemsInput, parsedQuery: Parse
 
     if (parsedQuery.actionForced) {
       const favoriteActionIds = new Set(favoriteActions.map((item) => item.action.id));
-      const remainingActions = documents
+      const remainingActions = input.actionItems
         .filter((item) => !favoriteActionIds.has(item.id))
         .map((item, index) =>
           toActionCommandItem(
@@ -473,7 +438,7 @@ function getActionCommandItems(input: BuildCommandItemsInput, parsedQuery: Parse
     return favoriteActions;
   }
 
-  const fuseIndex = indexes.actions;
+  const fuseIndex = input.actionIndex ?? createActionSearchIndex(input.actionItems);
   const queryTokens = tokenize(parsedQuery.searchQuery);
 
   return fuseIndex
@@ -627,18 +592,11 @@ export function detectQueryIntent(parsedQuery: ParsedCommandQuery): QueryIntent 
 }
 
 export function buildCommandItems(input: BuildCommandItemsInput) {
-  const inputWithIndexes =
-    input.searchIndexes === undefined
-      ? {
-          ...input,
-          searchIndexes: createCommandSearchIndexes(input.collections, input.actionItems),
-        }
-      : input;
   const parsedQuery = parseCommandQuery(input.query);
   const intent = detectQueryIntent(parsedQuery);
-  const pageItems = getPageCommandItems(inputWithIndexes, parsedQuery);
-  const actionItems = getActionCommandItems(inputWithIndexes, parsedQuery);
-  const browserSearchItem = getBrowserSearchCommandItem(inputWithIndexes, parsedQuery, pageItems);
+  const pageItems = getPageCommandItems(input, parsedQuery);
+  const actionItems = getActionCommandItems(input, parsedQuery);
+  const browserSearchItem = getBrowserSearchCommandItem(input, parsedQuery, pageItems);
 
   const items: Array<CommandItem | null> = [...pageItems, ...actionItems, browserSearchItem];
 
@@ -648,7 +606,7 @@ export function buildCommandItems(input: BuildCommandItemsInput) {
     .sort((left, right) => left.ranking.finalScore - right.ranking.finalScore);
 
   if (!parsedQuery.searchQuery && !parsedQuery.actionForced && parsedQuery.target === "all") {
-    const favoriteOrder = inputWithIndexes.favoriteOrder ?? [];
+    const favoriteOrder = input.favoriteOrder ?? [];
     const favoriteOrderIndex = new Map(favoriteOrder.map((id, index) => [id, index]));
 
     sortedItems.sort((left, right) => {

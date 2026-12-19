@@ -4,6 +4,8 @@ import { SEARCH_ITEM_TYPE } from "~/constants";
 import type { ActionItem, SearchCollections } from "~/popup-react/types";
 import {
   buildCommandItems,
+  createActionSearchIndex,
+  createPageIndexLookup,
   detectQueryIntent,
   executeCommand,
   parseCommandQuery,
@@ -135,6 +137,48 @@ describe("detectQueryIntent", () => {
 });
 
 describe("buildCommandItems", () => {
+  it("builds each page index on first use and reuses it when actions change", () => {
+    const onBuild = vi.fn();
+    const getPageIndex = createPageIndexLookup(collections, onBuild);
+    const search = (query: string, actions: ActionItem[] = []) =>
+      buildCommandItems({
+        actionIndex: createActionSearchIndex(actions),
+        actionItems: actions,
+        collections,
+        favoriteLookup: new Set(),
+        getPageIndex,
+        query,
+        searchEngine: { favIconUrl: "", name: "Browser" },
+      });
+
+    expect(search("")).toEqual([]);
+    expect(search("/h")[0]).toMatchObject({ title: "GitHub" });
+    expect(onBuild).not.toHaveBeenCalled();
+
+    expect(search("github")[0]).toMatchObject({ title: "GitHub" });
+    expect(search("copy", actionItems)[0]).toMatchObject({ title: "Copy URL" });
+    expect(search("github", actionItems)[0]).toMatchObject({ title: "GitHub" });
+    expect(onBuild).toHaveBeenCalledTimes(1);
+
+    expect(search("/h github").map((item) => item.title)).toEqual(["GitHub"]);
+    expect(search("/t github").map((item) => item.title)).toEqual(["GitHub Pull Requests"]);
+    expect(search("/b notion").map((item) => item.title)).toEqual(["Notion"]);
+    expect(search("/h pinboard").map((item) => item.title)).toEqual(["Pinboard"]);
+    expect(onBuild).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows the stored favorite across sources in prefix lists", () => {
+    const items = buildCommandItems({
+      actionItems,
+      collections,
+      favoriteLookup: new Set(["https://github.com::GitHub"]),
+      query: "/h",
+      searchEngine: { favIconUrl: "", name: "Browser" },
+    });
+    expect(items[0]).toMatchObject({ searchResult: { isFavorite: true, title: "GitHub" } });
+    expect(items[1]).toMatchObject({ searchResult: { isFavorite: false, title: "Pinboard" } });
+  });
+
   it("ranks page items above actions for navigation-like queries", () => {
     const items = build("github");
     expect(items[0]).toMatchObject({ kind: "page" });

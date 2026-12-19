@@ -3,6 +3,7 @@ import { SEARCH_ITEM_TYPE } from "~/constants";
 import {
   moveFavoriteItem,
   moveFavoriteItemToIndex,
+  normalizeFavoriteOrder,
   toggleFavoriteItems,
 } from "~/popup-react/favorites";
 
@@ -40,6 +41,67 @@ it("normalizes tab favorites to history", () => {
   });
 
   expect(added[0].type).toBe(SEARCH_ITEM_TYPE.HISTORY);
+});
+
+it("repairs mixed favorite order without moving valid entries or losing unlisted favorites", () => {
+  const history = "page:history::history-item-0:https://history-item.com/0";
+  const bookmark = "page:bookmark::Work: docs:https://docs.test";
+  const settings = {
+    favoriteActionIds: ["pin-tab", "copy-url"],
+    favoriteItems: [
+      ...toggleFavoriteItems([], baseResult),
+      {
+        ...baseResult,
+        title: "Work: docs",
+        type: SEARCH_ITEM_TYPE.BOOKMARK,
+        url: "https://docs.test",
+      },
+    ],
+    favoriteOrder: [
+      "page:history:123:history-item-0:https://history-item.com/0",
+      "action:copy-url",
+      "page:history:456:removed:https://removed.test",
+      bookmark,
+      "action:removed",
+      history,
+      bookmark,
+      "action:copy-url",
+    ],
+  };
+  const favoriteOrder = normalizeFavoriteOrder(settings);
+  expect(favoriteOrder).toEqual(["action:copy-url", bookmark, history, "action:pin-tab"]);
+  expect(normalizeFavoriteOrder({ ...settings, favoriteOrder })).toEqual(favoriteOrder);
+});
+
+it("keeps a legacy history favorite between actions when its visit time changes", () => {
+  const history = { ...baseResult, lastVisitTime: 789 };
+  const favoriteItems = toggleFavoriteItems([], history);
+  const favoriteOrder = normalizeFavoriteOrder({
+    favoriteActionIds: ["copy-url", "pin-tab"],
+    favoriteItems,
+    favoriteOrder: [
+      "action:pin-tab",
+      "page:history:123.5:history-item-0:https://history-item.com/0",
+      "action:copy-url",
+    ],
+  });
+  expect(favoriteOrder).toEqual([
+    "action:pin-tab",
+    "page:history::history-item-0:https://history-item.com/0",
+    "action:copy-url",
+  ]);
+
+  const remaining = toggleFavoriteItems(favoriteItems, {
+    ...baseResult,
+    type: SEARCH_ITEM_TYPE.BOOKMARK,
+  });
+  expect(
+    normalizeFavoriteOrder({
+      favoriteActionIds: ["copy-url", "pin-tab"],
+      favoriteItems: remaining,
+      favoriteOrder,
+    }),
+  ).toEqual(["action:pin-tab", "action:copy-url"]);
 });
 
 it("moves favorites up and down", () => {
