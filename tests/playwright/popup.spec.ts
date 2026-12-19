@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import { LANGUAGE, POPUP_HEIGHT, POPUP_WIDTH, SEARCH_PREFIX } from "~/constants";
 import { generateBookmark, generateHistory, generateTab } from "./fixtures";
 import {
@@ -8,6 +8,25 @@ import {
   getMockStorageValue,
   setupExtensionEnvironment,
 } from "./support";
+
+async function addTwoBookmarkFavorites(page: Page) {
+  const input = page.getByTestId("search-input");
+  const row = page.getByTestId("search-result-0");
+  const addBookmark = async (title: string) => {
+    await input.fill(title);
+    await expect(row).toContainText(title);
+    await row.getByTestId("search-result-favorite-0").click();
+  };
+  await addBookmark("bookmark-item-0");
+  await addBookmark("bookmark-item-1");
+  await input.fill("");
+}
+
+async function getFavoriteOrder(page: Page) {
+  return JSON.parse(
+    (await getMockStorageValue<string>(page, "chikamichi-favorite-order")) ?? "null",
+  );
+}
 
 async function pressMany(
   locator: { press: (key: string) => Promise<void> },
@@ -589,6 +608,46 @@ test.describe("popup", () => {
       .toEqual(["https://history-item.com/0"]);
   });
 
+  test("toggling history favorites keeps the stored order and page index stable", async ({
+    page,
+  }) => {
+    const builds = await page.evaluateHandle(() => {
+      const counts = { builds: 0 };
+      window.addEventListener("chikamichi:performance", (event) => {
+        if (event instanceof CustomEvent && event.detail.name === "build-search-indexes") {
+          counts.builds += 1;
+        }
+      });
+      return counts;
+    });
+    const input = page.getByTestId("search-input");
+    const row = page.getByTestId("search-result-0");
+    const favorite = page.getByTestId("search-result-favorite-0");
+
+    await input.fill("history-item-0");
+    await expect(row).toContainText("history-item-0");
+    const initial = await builds.jsonValue();
+    expect(initial.builds).toBeGreaterThan(0);
+
+    const toggleHistoryFavorite = async () => {
+      await favorite.click();
+      await expect
+        .poll(() => getFavoriteOrder(page))
+        .toEqual(["page:history::history-item-0:https://history-item.com/0"]);
+      await input.fill("");
+      await expect(row).toContainText("history-item-0");
+      await favorite.click();
+      await expect(row).toHaveCount(0);
+      await expect.poll(() => getFavoriteOrder(page)).toEqual([]);
+      await input.fill("history-item-0");
+      await expect(row).toContainText("history-item-0");
+    };
+
+    await toggleHistoryFavorite();
+    await toggleHistoryFavorite();
+    expect(await builds.jsonValue()).toEqual(initial);
+  });
+
   test("shows the shared feedback pill when favoriting with the keyboard shortcut", async ({
     page,
   }) => {
@@ -682,12 +741,7 @@ test.describe("popup", () => {
   });
 
   test("reorders favorites by drag and drop", async ({ page }) => {
-    const input = page.locator("[data-testid=search-input]");
-    await input.fill("bookmark-item-0");
-    await page.locator("[data-testid=search-result-favorite-0]").click();
-    await input.fill("bookmark-item-1");
-    await page.locator("[data-testid=search-result-favorite-0]").click();
-    await input.fill("");
+    await addTwoBookmarkFavorites(page);
 
     await expect(page.locator("[data-testid=search-result-0]")).toContainText("bookmark-item-0");
     await expect(page.locator("[data-testid=search-result-1]")).toContainText("bookmark-item-1");
@@ -700,12 +754,7 @@ test.describe("popup", () => {
   });
 
   test("reorders favorites with keyboard shortcuts", async ({ page }) => {
-    const input = page.locator("[data-testid=search-input]");
-    await input.fill("bookmark-item-0");
-    await page.locator("[data-testid=search-result-favorite-0]").click();
-    await input.fill("bookmark-item-1");
-    await page.locator("[data-testid=search-result-favorite-0]").click();
-    await input.fill("");
+    await addTwoBookmarkFavorites(page);
 
     await expect(page.locator("[data-testid=search-result-0]")).toContainText("bookmark-item-0");
     await page.keyboard.down("Control");
@@ -720,11 +769,7 @@ test.describe("popup", () => {
     await page.locator("[data-testid=search-input]").fill("bookmark-item");
     await expect(page.locator("[data-testid=favorite-drag-handle-0]")).toHaveCount(0);
 
-    await page.locator("[data-testid=search-input]").fill("bookmark-item-0");
-    await page.locator("[data-testid=search-result-favorite-0]").click();
-    await page.locator("[data-testid=search-input]").fill("bookmark-item-1");
-    await page.locator("[data-testid=search-result-favorite-0]").click();
-    await page.locator("[data-testid=search-input]").fill("");
+    await addTwoBookmarkFavorites(page);
     await page.locator("[data-testid=search-result-0]").hover();
 
     await expect(page.locator("[data-testid=favorite-drag-handle-0]")).toBeVisible();
@@ -879,6 +924,9 @@ test.describe("popup", () => {
       ]);
     await expect(page.locator("[data-testid=action-feedback]")).toContainText("Pinned");
 
+    await expect
+      .poll(() => getFavoriteOrder(page))
+      .toEqual(["page:history::tab-item-0:https://tab-item.com/0"]);
     await input.fill("> unpin current");
     await expect(page.locator("[data-testid=action-result-0]")).toContainText("Unpin Current Page");
     await input.press("Enter");
@@ -887,6 +935,7 @@ test.describe("popup", () => {
         JSON.parse((await getMockStorageValue(page, "chikamichi-favorite-items")) ?? "[]"),
       )
       .toEqual([]);
+    await expect.poll(() => getFavoriteOrder(page)).toEqual([]);
   });
 
   test("captures screenshots from action mode", async ({ page }) => {

@@ -4,6 +4,8 @@ import { SEARCH_ITEM_TYPE } from "~/constants";
 import type { ActionItem, SearchCollections } from "~/popup-react/types";
 import {
   buildCommandItems,
+  createActionSearchIndex,
+  createPageIndexLookup,
   detectQueryIntent,
   executeCommand,
   parseCommandQuery,
@@ -135,6 +137,103 @@ describe("detectQueryIntent", () => {
 });
 
 describe("buildCommandItems", () => {
+  function pageSearchInput(pages = collections, onBuild?: (duration: number) => void) {
+    return {
+      actionItems: [],
+      collections: pages,
+      favoriteLookup: new Set<string>(),
+      getPageIndex: createPageIndexLookup(pages, onBuild),
+      searchEngine: { favIconUrl: "", name: "Browser" },
+    };
+  }
+
+  it("builds each page index on first use and reuses it when actions change", () => {
+    const onBuild = vi.fn();
+    const input = pageSearchInput(collections, onBuild);
+    const search = (query: string, actions: ActionItem[] = []) =>
+      buildCommandItems({
+        ...input,
+        actionIndex: createActionSearchIndex(actions),
+        actionItems: actions,
+        query,
+      });
+
+    expect(search("")).toEqual([]);
+    expect(search("/h")[0]).toMatchObject({ title: "GitHub" });
+    expect(onBuild).not.toHaveBeenCalled();
+
+    expect(search("github")[0]).toMatchObject({ title: "GitHub" });
+    expect(search("copy", actionItems)[0]).toMatchObject({ title: "Copy URL" });
+    expect(search("github", actionItems)[0]).toMatchObject({ title: "GitHub" });
+    expect(onBuild).toHaveBeenCalledTimes(1);
+
+    expect(search("/h github").map((item) => item.title)).toEqual(["GitHub"]);
+    expect(search("/t github").map((item) => item.title)).toEqual(["GitHub Pull Requests"]);
+    expect(search("/b notion").map((item) => item.title)).toEqual(["Notion"]);
+    expect(search("/h pinboard").map((item) => item.title)).toEqual(["Pinboard"]);
+    expect(onBuild).toHaveBeenCalledTimes(4);
+  });
+
+  it("reuses page matches on backspace and applies the latest favorites", () => {
+    const input = pageSearchInput();
+    const search = vi.spyOn(input.getPageIndex("histories"), "search");
+    const query = "/h github";
+    expect(buildCommandItems({ ...input, query })[0]).toMatchObject({
+      searchResult: { isFavorite: false, title: "GitHub" },
+    });
+    buildCommandItems({ ...input, query: "/h githubx" });
+
+    const favoriteLookup = new Set(["https://github.com::GitHub"]);
+    expect(buildCommandItems({ ...input, favoriteLookup, query })[0]).toMatchObject({
+      ranking: { reasons: expect.arrayContaining(["favorite"]) },
+      searchResult: { isFavorite: true, title: "GitHub" },
+    });
+    expect(search.mock.calls.map(([term]) => term)).toEqual(["github", "githubx"]);
+  });
+
+  it("uses the exact parsed query for page matches", () => {
+    const input = pageSearchInput();
+    const search = vi.spyOn(input.getPageIndex("all"), "search");
+    for (const query of ["github", " github ", "GitHub"]) {
+      buildCommandItems({ ...input, query });
+    }
+    expect(search.mock.calls.map(([term]) => term)).toEqual(["github", "GitHub"]);
+  });
+
+  it("evicts the least recently used query after eight distinct searches", () => {
+    const input = pageSearchInput();
+    const search = vi.spyOn(input.getPageIndex("all"), "search");
+    const queries = ["gi", "git", "gith", "githu", "github", "no", "not", "noti"];
+    for (const query of [...queries, "gi", "notio", "gi", "git"]) {
+      buildCommandItems({ ...input, query });
+    }
+    expect(search.mock.calls.map(([term]) => term)).toEqual([...queries, "notio", "git"]);
+  });
+
+  it("isolates page matches across targets and replacement indexes", () => {
+    const input = pageSearchInput();
+    const updated = pageSearchInput({ ...collections, histories: [] });
+    expect(buildCommandItems({ ...input, query: "/h github" })).toMatchObject([
+      { title: "GitHub" },
+    ]);
+    expect(buildCommandItems({ ...input, query: "/t github" })).toMatchObject([
+      { title: "GitHub Pull Requests" },
+    ]);
+    expect(buildCommandItems({ ...updated, query: "/h github" })).toEqual([]);
+  });
+
+  it("shows the stored favorite across sources in prefix lists", () => {
+    const items = buildCommandItems({
+      actionItems,
+      collections,
+      favoriteLookup: new Set(["https://github.com::GitHub"]),
+      query: "/h",
+      searchEngine: { favIconUrl: "", name: "Browser" },
+    });
+    expect(items[0]).toMatchObject({ searchResult: { isFavorite: true, title: "GitHub" } });
+    expect(items[1]).toMatchObject({ searchResult: { isFavorite: false, title: "Pinboard" } });
+  });
+
   it("ranks page items above actions for navigation-like queries", () => {
     const items = build("github");
     expect(items[0]).toMatchObject({ kind: "page" });

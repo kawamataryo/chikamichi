@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import browser, { type Search } from "webextension-polyfill";
 import {
   type AppSettings,
+  type FavoriteItemRecord,
   type OpenStatsRecord,
   getOpenStats,
   recordOpenedUrl,
@@ -17,15 +18,16 @@ import {
   THEME,
 } from "~/constants";
 import { t } from "~/i18n";
-import { toggleFavoriteItems } from "~/popup-react/favorites";
+import { normalizeFavoriteOrder, toggleFavoriteItems } from "~/popup-react/favorites";
 import { SearchFooter } from "~/popup-react/components/search-page/SearchFooter";
 import { SearchInputBar } from "~/popup-react/components/search-page/SearchInputBar";
 import { SearchResultsPanel } from "~/popup-react/components/search-page/SearchResultsPanel";
 import {
   buildCommandItems,
-  createCommandSearchIndexes,
+  createActionSearchIndex,
+  createPageIndexLookup,
   executeCommand,
-  type CommandItem,
+  getPageCommandId,
   toNavigableUrl,
 } from "~/popup-react/command-items";
 import { useActionItems } from "~/popup-react/hooks/use-action-items";
@@ -64,24 +66,6 @@ function moveArrayItem<T>(items: T[], fromIndex: number, toIndex: number) {
   const [movedItem] = nextItems.splice(fromIndex, 1);
   nextItems.splice(toIndex, 0, movedItem);
   return nextItems;
-}
-
-function getFavoritePageCommandId(item: SearchResult) {
-  const type = item.type === SEARCH_ITEM_TYPE.TAB ? SEARCH_ITEM_TYPE.HISTORY : item.type;
-  const lastVisitTime = item.type === SEARCH_ITEM_TYPE.TAB ? "" : (item.lastVisitTime ?? "");
-  return `page:${type}:${lastVisitTime}:${item.title}:${item.url}`;
-}
-
-function getFavoriteCommandId(item: CommandItem) {
-  if (item.kind === "action") {
-    return item.id;
-  }
-
-  if (item.kind === "page") {
-    return item.id;
-  }
-
-  return null;
 }
 
 function getHostname(value?: string | null) {
@@ -130,9 +114,11 @@ export function SearchPage({
 }) {
   const [activeTab, setActiveTab] = useState<browser.Tabs.Tab | null>(null);
   const [collections, setCollections] = useState<SearchCollections>(EMPTY_COLLECTIONS);
-  const [favoriteActionIds, setFavoriteActionIds] = useState(settings.favoriteActionIds);
-  const [favoriteItems, setFavoriteItems] = useState(settings.favoriteItems);
-  const [favoriteOrder, setFavoriteOrder] = useState(settings.favoriteOrder);
+  const { favoriteActionIds, favoriteItems } = settings;
+  const favoriteOrder = useMemo(
+    () => normalizeFavoriteOrder(settings),
+    [settings.favoriteActionIds, settings.favoriteItems, settings.favoriteOrder],
+  );
   const [openStats, setOpenStats] = useState<OpenStatsRecord[]>([]);
   const [opening, setOpening] = useState(false);
   const [searchWord, setSearchWord] = useState(settings.defaultSearchPrefix);
@@ -209,11 +195,6 @@ export function SearchPage({
       recentHostnames,
     };
   }, [activeTab?.url, collections.histories, collections.tabs]);
-  useEffect(() => {
-    setFavoriteActionIds(settings.favoriteActionIds);
-    setFavoriteItems(settings.favoriteItems);
-    setFavoriteOrder(settings.favoriteOrder);
-  }, [settings.favoriteActionIds, settings.favoriteItems, settings.favoriteOrder]);
 
   useEffect(() => {
     setSearchWord(settings.defaultSearchPrefix);
@@ -330,43 +311,42 @@ export function SearchPage({
 
   const refreshActiveTab = useCallback(() => loadActiveTab(), [loadActiveTab]);
 
-  const currentPageIsFavorite = useMemo(() => {
-    if (!activeTab?.url) {
-      return false;
-    }
+  const currentPageIsFavorite = Boolean(
+    activeTab?.url && favoriteLookup.has(`${activeTab.url}::${activeTab.title ?? activeTab.url}`),
+  );
 
-    const currentTitle = activeTab.title ?? activeTab.url;
-
-    return favoriteItems.some(
-      (favorite) => favorite.url === activeTab.url && favorite.title === currentTitle,
-    );
-  }, [activeTab, favoriteItems]);
+  const toggleFavoriteByItem = useCallback(
+    async (item: FavoriteItemRecord) => {
+      const nextFavoriteItems = toggleFavoriteItems(favoriteItems, item);
+      await onUpdateSettings({
+        favoriteItems: nextFavoriteItems,
+        favoriteOrder: normalizeFavoriteOrder({
+          favoriteActionIds,
+          favoriteItems: nextFavoriteItems,
+          favoriteOrder,
+        }),
+      });
+      await showBadge(
+        nextFavoriteItems.length < favoriteItems.length
+          ? t("badgeRemoveFavorite")
+          : t("badgeAddFavorite"),
+      );
+    },
+    [favoriteActionIds, favoriteItems, favoriteOrder, onUpdateSettings, showBadge],
+  );
 
   const toggleCurrentPageFavorite = useCallback(async () => {
     if (!activeTab?.url) {
       return;
     }
 
-    const currentTitle = activeTab.title ?? activeTab.url;
-    const currentPage: SearchResult = {
+    await toggleFavoriteByItem({
       faviconUrl: activeTab.favIconUrl ?? "",
-      isFavorite: currentPageIsFavorite,
-      matchedWord: "",
-      score: undefined,
-      searchTerm: `${currentTitle} ${activeTab.url}`,
-      tabId: activeTab.id,
-      title: currentTitle,
+      title: activeTab.title ?? activeTab.url,
       type: SEARCH_ITEM_TYPE.TAB,
       url: activeTab.url,
-    };
-    const nextFavoriteItems = toggleFavoriteItems(favoriteItems, currentPage);
-
-    setFavoriteItems(nextFavoriteItems);
-    await onUpdateSettings({
-      favoriteItems: nextFavoriteItems,
     });
-    await showBadge(currentPageIsFavorite ? t("badgeRemoveFavorite") : t("badgeAddFavorite"));
-  }, [activeTab, currentPageIsFavorite, favoriteItems, onUpdateSettings, showBadge]);
+  }, [activeTab, toggleFavoriteByItem]);
 
   const actionItems = useActionItems({
     activeTab,
@@ -376,12 +356,14 @@ export function SearchPage({
     showBadge,
   });
 
-  const searchIndexes = useMemo(() => {
-    const startedAt = performance.now();
-    const indexes = createCommandSearchIndexes(collections, actionItems);
-    reportPerformanceMeasure("build-search-indexes", performance.now() - startedAt);
-    return indexes;
-  }, [actionItems, collections]);
+  const getPageIndex = useMemo(
+    () =>
+      createPageIndexLookup(collections, (duration) =>
+        reportPerformanceMeasure("build-search-indexes", duration),
+      ),
+    [collections],
+  );
+  const actionIndex = useMemo(() => createActionSearchIndex(actionItems), [actionItems]);
 
   const closePopup = useCallback(() => {
     window.close();
@@ -424,34 +406,39 @@ export function SearchPage({
     [closePopup],
   );
 
-  const commandItems = useMemo(
-    () =>
+  const getCommandItems = useCallback(
+    (query: string) =>
       buildCommandItems({
+        actionIndex,
         actionItems,
         collections,
         favoriteActionIds,
         favoriteItems,
         favoriteLookup,
         favoriteOrder,
+        getPageIndex,
         openStatsLookup,
-        query: deferredSearchWord,
+        query,
         recentContext,
         searchEngine,
-        searchIndexes,
       }),
     [
+      actionIndex,
       actionItems,
       collections,
       favoriteActionIds,
       favoriteItems,
       favoriteOrder,
       favoriteLookup,
+      getPageIndex,
       openStatsLookup,
       recentContext,
       searchEngine,
-      deferredSearchWord,
-      searchIndexes,
     ],
+  );
+  const commandItems = useMemo(
+    () => getCommandItems(deferredSearchWord),
+    [deferredSearchWord, getCommandItems],
   );
 
   const favoriteReorderEnabled =
@@ -662,29 +649,6 @@ export function SearchPage({
     [settings.openLinkInCurrentTab, updateOpenStats],
   );
 
-  const toggleFavoriteByItem = useCallback(
-    async (targetItem: SearchResult) => {
-      const isFavorite = favoriteItems.some(
-        (favorite) => favorite.url === targetItem.url && favorite.title === targetItem.title,
-      );
-      const nextFavoriteItems = toggleFavoriteItems(favoriteItems, targetItem);
-      const favoriteCommandId = getFavoritePageCommandId(targetItem);
-      const nextFavoriteOrder = isFavorite
-        ? favoriteOrder.filter((id) => id !== favoriteCommandId)
-        : [...favoriteOrder, favoriteCommandId];
-
-      setFavoriteItems(nextFavoriteItems);
-      setFavoriteOrder(nextFavoriteOrder);
-      setSelectedKey(favoriteCommandId);
-      await onUpdateSettings({
-        favoriteItems: nextFavoriteItems,
-        favoriteOrder: nextFavoriteOrder,
-      });
-      await showBadge(isFavorite ? t("badgeRemoveFavorite") : t("badgeAddFavorite"));
-    },
-    [favoriteItems, favoriteOrder, onUpdateSettings, showBadge],
-  );
-
   const toggleFavorite = useCallback(async () => {
     const commandItem = commandItems[selectedNumber];
     if (!commandItem || commandItem.kind !== "page") {
@@ -704,8 +668,6 @@ export function SearchPage({
         ? favoriteOrder.filter((id) => id !== favoriteCommandId)
         : [...favoriteOrder, favoriteCommandId];
 
-      setFavoriteActionIds(nextFavoriteActionIds);
-      setFavoriteOrder(nextFavoriteOrder);
       setSelectedKey(favoriteCommandId);
       await onUpdateSettings({
         favoriteActionIds: nextFavoriteActionIds,
@@ -716,47 +678,6 @@ export function SearchPage({
     [favoriteActionIds, favoriteOrder, onUpdateSettings, showBadge],
   );
 
-  const moveFavorite = async (direction: "up" | "down") => {
-    if (searchWord !== "" || actionMode) {
-      return;
-    }
-
-    const commandItem = commandItems[selectedNumber];
-    if (!commandItem || (commandItem.kind !== "action" && commandItem.kind !== "page")) {
-      return;
-    }
-
-    const targetIndex = direction === "down" ? selectedNumber + 1 : selectedNumber - 1;
-    const targetCommandItem = commandItems[targetIndex];
-    const fromId = getFavoriteCommandId(commandItem);
-    const toId = targetCommandItem ? getFavoriteCommandId(targetCommandItem) : null;
-
-    if (!fromId || !toId) {
-      return;
-    }
-
-    const currentFavoriteOrder =
-      favoriteOrder.length > 0
-        ? favoriteOrder
-        : commandItems.map(getFavoriteCommandId).filter((id): id is string => id !== null);
-    const nextFavoriteOrder = moveArrayItem(
-      currentFavoriteOrder,
-      currentFavoriteOrder.indexOf(fromId),
-      currentFavoriteOrder.indexOf(toId),
-    );
-
-    if (nextFavoriteOrder === currentFavoriteOrder) {
-      return;
-    }
-
-    setFavoriteOrder(nextFavoriteOrder);
-    await onUpdateSettings({
-      favoriteOrder: nextFavoriteOrder,
-    });
-    changeSelectedItem(targetIndex);
-    fixScrollPosition(targetIndex);
-  };
-
   const reorderFavorite = useCallback(
     async (fromIndex: number, toIndex: number) => {
       if (searchWord !== "" || actionMode) {
@@ -766,32 +687,25 @@ export function SearchPage({
       const fromItem = commandItems[fromIndex];
       const toItem = commandItems[toIndex];
 
-      if (!fromItem || !toItem) {
+      if (
+        !fromItem ||
+        !toItem ||
+        fromItem.kind === "browser-search" ||
+        toItem.kind === "browser-search"
+      ) {
         return;
       }
 
-      const fromId = getFavoriteCommandId(fromItem);
-      const toId = getFavoriteCommandId(toItem);
-
-      if (!fromId || !toId) {
-        return;
-      }
-
-      const currentFavoriteOrder =
-        favoriteOrder.length > 0
-          ? favoriteOrder
-          : commandItems.map(getFavoriteCommandId).filter((id): id is string => id !== null);
       const nextFavoriteOrder = moveArrayItem(
-        currentFavoriteOrder,
-        currentFavoriteOrder.indexOf(fromId),
-        currentFavoriteOrder.indexOf(toId),
+        favoriteOrder,
+        favoriteOrder.indexOf(fromItem.id),
+        favoriteOrder.indexOf(toItem.id),
       );
 
-      if (nextFavoriteOrder === currentFavoriteOrder) {
+      if (nextFavoriteOrder === favoriteOrder) {
         return;
       }
 
-      setFavoriteOrder(nextFavoriteOrder);
       await onUpdateSettings({
         favoriteOrder: nextFavoriteOrder,
       });
@@ -830,6 +744,7 @@ export function SearchPage({
 
   const toggleFavoriteItem = useCallback(
     (item: SearchResult) => {
+      setSelectedKey(getPageCommandId(item));
       toggleFavoriteByItem(item).catch(reportError);
     },
     [toggleFavoriteByItem],
@@ -962,21 +877,7 @@ export function SearchPage({
     }
 
     const activeCommandItems =
-      searchWord === deferredSearchWord
-        ? commandItems
-        : buildCommandItems({
-            actionItems,
-            collections,
-            favoriteActionIds,
-            favoriteItems,
-            favoriteLookup,
-            favoriteOrder,
-            openStatsLookup,
-            query: searchWord,
-            recentContext,
-            searchEngine,
-            searchIndexes,
-          });
+      searchWord === deferredSearchWord ? commandItems : getCommandItems(searchWord);
 
     const item =
       activeCommandItems[selectedNumber] ??
@@ -1035,13 +936,13 @@ export function SearchPage({
   const handleShortcutKey = async (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "n") {
       event.preventDefault();
-      await moveFavorite("down");
+      await reorderFavorite(selectedNumber, selectedNumber + 1);
       return true;
     }
 
     if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "p") {
       event.preventDefault();
-      await moveFavorite("up");
+      await reorderFavorite(selectedNumber, selectedNumber - 1);
       return true;
     }
 
