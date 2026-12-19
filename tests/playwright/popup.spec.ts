@@ -41,6 +41,32 @@ async function pressMany(
   await pressMany(locator, key, count - 1);
 }
 
+test("shows a shared page once and switches to its tab on Enter", async ({ page }) => {
+  const shared = { title: "Chikamichi", url: "https://example.org/chikamichi" };
+  await setupExtensionEnvironment(page, {
+    bookmarks: [generateBookmark(shared)],
+    histories: [generateHistory(shared)],
+    tabs: [
+      generateTab({ id: 1, title: "Home", url: "https://example.org/" }),
+      generateTab({ ...shared, id: 7 }),
+    ],
+  });
+  await page.goto("/popup.html");
+
+  const input = page.getByTestId("search-input");
+  await input.fill("Chika");
+  await expect(page.getByTestId(/^search-result-\d+$/u)).toHaveCount(1);
+  await expect(page.getByTestId("search-result-0")).toContainText(shared.title);
+  await expect(page.getByTestId("search-result-type-0")).toHaveAccessibleName("tab");
+  await input.press("Enter");
+  await expect
+    .poll(() => getLastRuntimeMessage(page))
+    .toEqual({
+      body: { selection: { query: "chika" }, tabId: 7 },
+      name: "change-current-tab",
+    });
+});
+
 test.describe("popup", () => {
   test.beforeEach(async ({ page }, testInfo) => {
     if (testInfo.title === "boosts previously opened results in search ranking") {
@@ -284,7 +310,7 @@ test.describe("popup", () => {
     await page.goto("/popup.html");
 
     const input = page.locator("[data-testid=search-input]");
-    await input.fill("hatena");
+    await input.fill("/t hatena");
 
     await expect(page.locator("[data-testid=search-result-type-0]")).toHaveAccessibleName("tab");
     await expect(page.locator("[data-testid=search-result-type-1]")).toHaveAccessibleName("tab");
@@ -299,6 +325,13 @@ test.describe("popup", () => {
       "data-selected",
       "true",
     );
+    await input.press("Enter");
+    await expect
+      .poll(() => getLastRuntimeMessage(page))
+      .toEqual({
+        body: { selection: {}, tabId: 102 },
+        name: "change-current-tab",
+      });
   });
 
   test("shows opening state while selected page is being opened", async ({ page }) => {
