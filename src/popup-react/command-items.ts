@@ -1,4 +1,4 @@
-import Fuse, { type IFuseOptions } from "fuse.js";
+import Fuse, { type FuseResult, type IFuseOptions } from "fuse.js";
 import type { LucideIcon } from "lucide-react";
 import {
   ACTION_INTENT_TOKENS,
@@ -365,6 +365,28 @@ function getInitialPageCommandItems(
   return results.map((item) => toPageCommandItem(item, input.openStatsLookup));
 }
 
+const PAGE_QUERY_CACHE_SIZE = 8;
+const pageSearchCache = new WeakMap<Fuse<SearchItem>, Map<string, FuseResult<SearchItem>[]>>();
+
+function searchPages(index: Fuse<SearchItem>, searchQuery: string) {
+  let cache = pageSearchCache.get(index);
+  if (!cache) {
+    cache = new Map();
+    pageSearchCache.set(index, cache);
+  }
+
+  const cached = cache.get(searchQuery);
+  const results = cached ?? index.search(searchQuery, { limit: SEARCH_RESULT_LIMIT });
+  if (cached) {
+    cache.delete(searchQuery);
+  }
+  cache.set(searchQuery, results);
+  if (cache.size > PAGE_QUERY_CACHE_SIZE) {
+    cache.delete(cache.keys().next().value!);
+  }
+  return results;
+}
+
 function getPageCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedCommandQuery) {
   if (!parsedQuery.searchQuery) {
     return getInitialPageCommandItems(input, parsedQuery);
@@ -372,16 +394,11 @@ function getPageCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedC
 
   const getPageIndex = input.getPageIndex ?? createPageIndexLookup(input.collections);
   const fuseIndex = getPageIndex(parsedQuery.target);
-  const searchResults = sortAndFormatSearchResult(
-    fuseIndex.search(parsedQuery.searchQuery, {
-      limit: SEARCH_RESULT_LIMIT,
-    }),
-    {
-      favoriteLookup: input.favoriteLookup,
-      openStatsLookup: input.openStatsLookup,
-      recentContext: input.recentContext,
-    },
-  );
+  const searchResults = sortAndFormatSearchResult(searchPages(fuseIndex, parsedQuery.searchQuery), {
+    favoriteLookup: input.favoriteLookup,
+    openStatsLookup: input.openStatsLookup,
+    recentContext: input.recentContext,
+  });
 
   return searchResults.map((item) => toPageCommandItem(item, input.openStatsLookup));
 }
