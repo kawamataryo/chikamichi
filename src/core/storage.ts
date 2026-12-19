@@ -21,9 +21,16 @@ export interface AppSettings {
   theme: ValueOf<typeof THEME>;
 }
 
+interface QueryStats {
+  count: number;
+  lastOpenedAt: number;
+  query: string;
+}
+
 export interface OpenStatsRecord {
   lastOpenedAt: number;
   openCount: number;
+  queryStats?: QueryStats[];
   url: string;
 }
 
@@ -101,20 +108,54 @@ function parseStringArray(value: unknown): string[] {
   return [];
 }
 
-function parseOpenStats(value: unknown): OpenStatsRecord[] {
+export function normalizeLearningQuery(value: unknown) {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const query = value.trim();
+  return /^[a-zA-Z0-9]{2,12}$/u.test(query) && /[a-zA-Z]/u.test(query)
+    ? query.toLowerCase()
+    : undefined;
+}
+
+function parseQueryStats(value: unknown, now: number): QueryStats[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .filter(
+      (entry): entry is QueryStats =>
+        typeof entry?.query === "string" &&
+        normalizeLearningQuery(entry.query) === entry.query &&
+        Number.isSafeInteger(entry.count) &&
+        entry.count > 0 &&
+        Number.isSafeInteger(entry.lastOpenedAt) &&
+        entry.lastOpenedAt <= now &&
+        now - entry.lastOpenedAt < OPEN_STATS_CONFIG.queryWindowMs,
+    )
+    .slice(0, OPEN_STATS_CONFIG.queryLimit);
+}
+
+function parseOpenStats(value: unknown, now: number): OpenStatsRecord[] {
   if (Array.isArray(value)) {
-    return value.filter(
-      (item): item is OpenStatsRecord =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as OpenStatsRecord).url === "string" &&
-        typeof (item as OpenStatsRecord).openCount === "number" &&
-        typeof (item as OpenStatsRecord).lastOpenedAt === "number",
-    );
+    return value
+      .filter(
+        (item): item is OpenStatsRecord =>
+          typeof item?.url === "string" &&
+          Number.isSafeInteger(item.openCount) &&
+          item.openCount > 0 &&
+          Number.isFinite(item.lastOpenedAt),
+      )
+      .slice(0, OPEN_STATS_CONFIG.limit)
+      .map(({ url, lastOpenedAt, openCount, queryStats }) => {
+        const queries = parseQueryStats(queryStats, now);
+        return { lastOpenedAt, openCount, url, ...(queries.length && { queryStats: queries }) };
+      });
   }
   if (typeof value === "string") {
     try {
-      return parseOpenStats(JSON.parse(value));
+      return parseOpenStats(JSON.parse(value), now);
     } catch {
       return [];
     }
@@ -136,23 +177,34 @@ function parsePopupWidth(value: unknown): ValueOf<typeof POPUP_WIDTH> {
     : DEFAULT_SETTINGS.popupWidth;
 }
 
-export async function getOpenStats(): Promise<OpenStatsRecord[]> {
+export async function getOpenStats(now = Date.now()): Promise<OpenStatsRecord[]> {
   return parseOpenStats(
     await storage.get<OpenStatsRecord[] | string>(OPEN_STATS_CONFIG.storageKey),
+    now,
   );
 }
 
-export async function recordOpenedUrl(url: string, now = Date.now()) {
+export async function recordOpenedUrl(url: string, now = Date.now(), rawQuery?: string) {
   if (!url) {
     return;
   }
 
-  const stats = await getOpenStats();
+  const stats = await getOpenStats(now);
   const current = stats.find((item) => item.url === url);
+  const query = normalizeLearningQuery(rawQuery);
+  let queryStats = current?.queryStats ?? [];
+  if (query) {
+    const previous = queryStats.find((entry) => entry.query === query);
+    queryStats = [
+      { count: (previous?.count ?? 0) + 1, lastOpenedAt: now, query },
+      ...queryStats.filter((entry) => entry.query !== query),
+    ].slice(0, OPEN_STATS_CONFIG.queryLimit);
+  }
   const nextStats = [
     {
       lastOpenedAt: now,
       openCount: (current?.openCount ?? 0) + 1,
+      ...(queryStats.length && { queryStats }),
       url,
     },
     ...stats.filter((item) => item.url !== url),

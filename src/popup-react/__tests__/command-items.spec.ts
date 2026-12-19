@@ -1,6 +1,6 @@
 import { Copy, Pin, Search } from "lucide-react";
 import { describe, expect, it, vi } from "vitest";
-import { SEARCH_ITEM_TYPE } from "~/constants";
+import { OPEN_STATS_CONFIG, SEARCH_ITEM_TYPE } from "~/constants";
 import type { ActionItem, SearchCollections } from "~/popup-react/types";
 import {
   buildCommandItems,
@@ -137,6 +137,10 @@ describe("detectQueryIntent", () => {
 });
 
 describe("buildCommandItems", () => {
+  function history(title: string, url: string, lastVisitTime = 10): SearchItem {
+    return { ...githubHistory, lastVisitTime, searchTerm: `${title} ${url}`, title, url };
+  }
+
   function pageSearchInput(pages = collections, onBuild?: (duration: number) => void) {
     return {
       actionItems: [],
@@ -146,6 +150,77 @@ describe("buildCommandItems", () => {
       searchEngine: { favIconUrl: "", name: "Browser" },
     };
   }
+
+  it("prefers the site root for a host prefix but the repository for its name", () => {
+    const home = history("Home", "https://www.github.com/");
+    const issue = history("GitHub Issues", "https://github.com/owner/repo/issues/123", 40);
+    const repo = history("Chikamichi", "https://github.com/kawamataryo/chikamichi", 30);
+    const input = pageSearchInput({ bookmarks: [], histories: [issue, repo, home], tabs: [] });
+
+    expect(buildCommandItems({ ...input, query: "GiT" })[0]).toMatchObject({
+      searchResult: { url: home.url },
+    });
+    expect(buildCommandItems({ ...input, query: "chika" })[0]).toMatchObject({
+      searchResult: { url: repo.url },
+    });
+    expect(buildCommandItems({ ...input, query: "github issues" })[0]).toMatchObject({
+      searchResult: { url: issue.url },
+    });
+  });
+
+  it("keeps an exact page title ahead of a host-only prefix", () => {
+    const home = history("Home", "https://chikamichi.dev/");
+    const repo = history("Chika", "https://github.com/org/chika");
+    const input = pageSearchInput({ bookmarks: [], histories: [home, repo], tabs: [] });
+    expect(buildCommandItems({ ...input, query: "chika" })[0]).toMatchObject({
+      searchResult: { url: repo.url },
+    });
+  });
+
+  it("uses depth only for domain matches and title length only after recency", () => {
+    const home = history("Chikamichi", "https://github.com/", 10);
+    const repo = history("ChikamichiDocs", "https://github.com/org/repo", 20);
+    const input = pageSearchInput({ bookmarks: [], histories: [repo, home], tabs: [] });
+    expect(buildCommandItems({ ...input, query: "chika" })[0]).toMatchObject({
+      searchResult: { url: repo.url },
+    });
+    const tied = pageSearchInput({
+      bookmarks: [],
+      histories: [repo, { ...home, lastVisitTime: 20 }],
+      tabs: [],
+    });
+    expect(buildCommandItems({ ...tied, query: "chika" })[0]).toMatchObject({
+      searchResult: { url: home.url },
+    });
+  });
+
+  it("reranks cached results only for the repeated, recent, unscoped query", () => {
+    const home = history("GitHub", "https://github.com/");
+    const repo = history("Chikamichi", "https://github.com/kawamataryo/chikamichi");
+    const input = pageSearchInput({ bookmarks: [], histories: [home, repo], tabs: [] });
+    const now = Date.now();
+    const first = (query: string, count: number, age = 0) => {
+      const stats = {
+        lastOpenedAt: now,
+        openCount: 2,
+        queryStats: [{ count, lastOpenedAt: now - age, query: "git" }],
+      };
+      return buildCommandItems({
+        ...input,
+        openStatsLookup: new Map([[repo.url, stats]]),
+        query,
+      })[0].title;
+    };
+
+    expect(first("git", 1)).toBe("GitHub");
+    expect(first("git", 2)).toBe("Chikamichi");
+    expect(first(" GiT ", 2)).toBe("Chikamichi");
+    expect(first("gith", 2)).toBe("GitHub");
+    expect(first("/h git", 2)).toBe("GitHub");
+    expect(first("git", 2, OPEN_STATS_CONFIG.queryWindowMs / 2)).toBe("GitHub");
+    expect(first("git", 100, OPEN_STATS_CONFIG.queryWindowMs)).toBe("GitHub");
+    expect(first("git", 1)).toBe("GitHub");
+  });
 
   it("builds each page index on first use and reuses it when actions change", () => {
     const onBuild = vi.fn();

@@ -18,7 +18,8 @@ The Japanese meaning of chikamichi is shorter way.
 ## ✨ Features
 
 - ⚡️ Fuzzy search your browsing history and bookmark and tab. powered by [Fuse.js](https://fusejs.io/)
-- 🔐 All processing is done within the browser. No history data will be sent to the any server.
+- Type a site name to find its home page. If you repeatedly choose a page for a short search term, Chikamichi moves it up for that term.
+- 🔐 Chikamichi stores ranking data locally in your browser. See the [privacy policy](./PRIVACY_POLICY.md) for details.
 
 ## 🎬 Demo
 

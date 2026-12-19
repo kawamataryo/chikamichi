@@ -102,7 +102,7 @@ const SearchResultRow = memo(function SearchResultRow({
   index: number;
   item: SearchResult;
   onDragStateChange: (draggedIndex: number | null, dragOverIndex: number | null) => void;
-  onOpen: (item: SearchResult) => void;
+  onOpen: () => void;
   onReorder: (fromIndex: number, toIndex: number) => void;
   rowRef?: (element: HTMLElement | null) => void;
   onToggleFavorite: (item: SearchResult) => void;
@@ -126,9 +126,7 @@ const SearchResultRow = memo(function SearchResultRow({
       ref={rowRef}
       role="button"
       tabIndex={0}
-      onClick={() => {
-        onOpen(item);
-      }}
+      onClick={onOpen}
       onDragLeave={() => {
         if (dragOverFavoriteIndex === index) {
           onDragStateChange(draggedFavoriteIndex, null);
@@ -380,7 +378,6 @@ export const CommandResultRow = memo(function CommandResultRow({
   handlePointerSelection,
   index,
   onDragStateChange,
-  onOpen,
   onReorder,
   onRunCommand,
   onToggleActionFavorite,
@@ -395,7 +392,6 @@ export const CommandResultRow = memo(function CommandResultRow({
   handlePointerSelection: (index: number, clientX: number, clientY: number) => void;
   index: number;
   onDragStateChange: (draggedIndex: number | null, dragOverIndex: number | null) => void;
-  onOpen: (item: SearchResult) => void;
   onReorder: (fromIndex: number, toIndex: number) => void;
   onRunCommand: (item: CommandItem) => void;
   onToggleActionFavorite: (item: ActionItem) => void;
@@ -413,7 +409,7 @@ export const CommandResultRow = memo(function CommandResultRow({
         index={index}
         item={commandItem.searchResult}
         onDragStateChange={onDragStateChange}
-        onOpen={onOpen}
+        onOpen={() => onRunCommand(commandItem)}
         onReorder={onReorder}
         onToggleFavorite={onToggleFavorite}
         rowRef={rowRef}

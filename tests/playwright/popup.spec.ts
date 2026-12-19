@@ -331,26 +331,33 @@ test.describe("popup", () => {
     await expect.poll(() => getMockCalls(page, "close")).toHaveLength(1);
   });
 
-  test("records opened results for learned ranking", async ({ page }) => {
-    const input = page.locator("[data-testid=search-input]");
-    await input.fill("/h history-item-0");
-    await expect(page.locator("[data-testid=search-result-0]")).toContainText("history-item-0");
+  test("sends only URL stats for scoped selections", async ({ page }) => {
+    const input = page.getByTestId("search-input");
+    await input.fill("/h pinboard");
+    await expect(page.getByTestId("search-result-0")).toContainText("Pinboard");
     await input.press("Enter");
-
     await expect
-      .poll(async () => {
-        const value = await getMockStorageValue<string | Array<{ openCount: number; url: string }>>(
-          page,
-          "chikamichi-open-stats",
-        );
-        return typeof value === "string" ? JSON.parse(value) : value;
-      })
-      .toEqual([
-        expect.objectContaining({
-          openCount: 1,
-          url: "https://history-item.com/0",
-        }),
-      ]);
+      .poll(() => getLastRuntimeMessage(page))
+      .toEqual({
+        body: { selection: {}, url: "https://pinboard.in" },
+        name: "update-current-page",
+      });
+  });
+
+  test("does not send a selection to learn in incognito", async ({ page }) => {
+    await page.evaluate(() => {
+      Object.defineProperty(window.chrome, "extension", { value: { inIncognitoContext: true } });
+    });
+    const input = page.getByTestId("search-input");
+    await input.fill("pinboard");
+    await expect(page.getByTestId("search-result-0")).toContainText("Pinboard");
+    await input.press("Enter");
+    await expect
+      .poll(() => getLastRuntimeMessage(page))
+      .toEqual({
+        body: { url: "https://pinboard.in" },
+        name: "update-current-page",
+      });
   });
 
   test("boosts previously opened results in search ranking", async ({ page }) => {
@@ -556,6 +563,7 @@ test.describe("popup", () => {
       .poll(() => getLastRuntimeMessage(page))
       .toEqual({
         body: {
+          selection: {},
           url: "https://history-item.com/0",
         },
         name: "open-new-tab-page",
@@ -784,6 +792,7 @@ test.describe("popup", () => {
       .poll(() => getLastRuntimeMessage(page))
       .toEqual({
         body: {
+          selection: {},
           tabId: 1,
         },
         name: "change-current-tab",
@@ -803,6 +812,7 @@ test.describe("popup", () => {
       .poll(() => getLastRuntimeMessage(page))
       .toEqual({
         body: {
+          selection: {},
           url: "https://history-item.com/1",
         },
         name: "open-new-tab-page",

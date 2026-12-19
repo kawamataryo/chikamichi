@@ -16,7 +16,6 @@ type SearchResultsPanelProps = {
     dragOverIndex: number | null,
   ) => void;
   handlePointerSelection: (index: number, clientX: number, clientY: number) => void;
-  openSearchResultItem: (item: SearchResult) => void;
   opening: boolean;
   reorderFavoriteItem: (fromIndex: number, toIndex: number) => void;
   resultRefs: MutableRefObject<Array<HTMLElement | null>>;
@@ -35,7 +34,6 @@ export function SearchResultsPanel({
   favoriteReorderEnabled,
   handleFavoriteDragStateChange,
   handlePointerSelection,
-  openSearchResultItem,
   opening,
   reorderFavoriteItem,
   resultRefs,
@@ -57,7 +55,6 @@ export function SearchResultsPanel({
           index={index}
           key={item.id}
           onDragStateChange={handleFavoriteDragStateChange}
-          onOpen={openSearchResultItem}
           onReorder={reorderFavoriteItem}
           onRunCommand={runCommandItem}
           onToggleActionFavorite={toggleActionFavoriteItem}
