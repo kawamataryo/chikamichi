@@ -151,6 +151,72 @@ describe("buildCommandItems", () => {
     };
   }
 
+  it("keeps the best match's rank and the matching tab's identity for a shared URL", () => {
+    const url = "https://example.com/chika";
+    const exact = history("Chika", url);
+    const other = history("Chikamichi", "https://example.com/other");
+    const tab = { ...history("Project", url), tabId: 7, type: SEARCH_ITEM_TYPE.TAB };
+    const input = pageSearchInput({ bookmarks: [], histories: [exact, other], tabs: [tab] });
+    const search = (title: string) =>
+      buildCommandItems({
+        ...input,
+        favoriteLookup: new Set([`${url}::${title}`]),
+        query: "Chika",
+      }).filter((item) => item.kind === "page");
+
+    expect(search(exact.title)).toMatchObject([
+      {
+        badge: "Tab",
+        learningQuery: "chika",
+        searchResult: { isFavorite: false, tabId: 7, title: tab.title, url },
+      },
+      { title: other.title },
+    ]);
+    expect(search(tab.title)[0]).toMatchObject({ searchResult: { isFavorite: true } });
+  });
+
+  it("prefers a bookmark on a tie but keeps a better title match from history", () => {
+    const url = "https://example.com/";
+    const saved = {
+      ...history("Chika Docs", url),
+      bookmarkId: "1",
+      type: SEARCH_ITEM_TYPE.BOOKMARK,
+    };
+    const tab = { ...history("Project", url), tabId: 7, type: SEARCH_ITEM_TYPE.TAB };
+    const search = (title: string) => {
+      const input = pageSearchInput({
+        bookmarks: [saved],
+        histories: [history(title, url)],
+        tabs: [tab],
+      });
+      return buildCommandItems({ ...input, query: "chika" }).filter((item) => item.kind === "page");
+    };
+
+    expect(search("Chika Docs")).toMatchObject([
+      { badge: "Bookmark", searchResult: { bookmarkId: "1" } },
+    ]);
+    expect(search("Chika")).toMatchObject([{ badge: "History", title: "Chika" }]);
+  });
+
+  it("keeps distinct query strings and fragments and only groups unscoped matches", () => {
+    const urls = [
+      "https://example.com/?q=1",
+      "https://example.com/?q=2",
+      "https://example.com/?q=2#top",
+    ];
+    const bookmarks = [...urls, urls[0]].map((url, index) => ({
+      ...history("Chika", url),
+      bookmarkId: String(index),
+      type: SEARCH_ITEM_TYPE.BOOKMARK,
+    }));
+    const input = pageSearchInput({ bookmarks, histories: [], tabs: [] });
+    const results = buildCommandItems({ ...input, query: "chika" });
+    expect(
+      results.filter((item) => item.kind === "page").map((item) => item.searchResult.url),
+    ).toEqual(urls);
+    expect(buildCommandItems({ ...input, query: "/b chika" })).toHaveLength(4);
+  });
+
   it("prefers the site root for a host prefix but the repository for its name", () => {
     const home = history("Home", "https://www.github.com/");
     const issue = history("GitHub Issues", "https://github.com/owner/repo/issues/123", 40);

@@ -48,11 +48,12 @@ test("learns the selected page across popup navigations for just that query", as
     await expect(first.getByTestId("search-result-0")).toContainText("GitHub");
     await expect(first.getByTestId("search-result-1")).toContainText(repo);
     expect(await readStats()).toEqual([]);
-    await first.getByTestId("search-input").press("ArrowDown");
-    await Promise.all([
+    const [repoPage] = await Promise.all([
+      context.waitForEvent("page"),
       first.waitForEvent("close"),
-      first.getByTestId("search-input").press("Enter"),
+      first.getByTestId("search-result-1").click(),
     ]);
+    await repoPage.waitForURL(repo);
     await expect
       .poll(readStats)
       .toMatchObject([{ openCount: 1, queryStats: [{ count: 1, query: "git" }], url: repo }]);
@@ -60,10 +61,13 @@ test("learns the selected page across popup navigations for just that query", as
     const second = await openPopup("git");
     await expect(second.getByTestId("search-result-0")).toContainText("GitHub");
     await expect(second.getByTestId("search-result-1")).toContainText(repo);
+    await expect(second.getByTestId("search-result-type-1")).toHaveAccessibleName("tab");
+    await second.getByTestId("search-input").press("ArrowDown");
     await Promise.all([
       second.waitForEvent("close"),
-      second.getByTestId("search-result-1").click(),
+      second.getByTestId("search-input").press("Enter"),
     ]);
+    expect(context.pages().filter((page) => page.url() === repo)).toEqual([repoPage]);
     await expect
       .poll(readStats)
       .toMatchObject([{ openCount: 2, queryStats: [{ count: 2, query: "git" }], url: repo }]);

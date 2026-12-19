@@ -393,6 +393,32 @@ function searchPages(index: Fuse<SearchItem>, searchQuery: string) {
   return results;
 }
 
+function distinctPageResults(results: SearchResult[]) {
+  const pages = new Map<string, { best: SearchResult; tab?: SearchResult }>();
+  for (const result of results) {
+    const page = pages.get(result.url) ?? { best: result };
+    const { best, tab } = page;
+    const score = commandScore(result.score);
+    const bestScore = commandScore(best.score);
+    if (
+      score < bestScore ||
+      (score === bestScore &&
+        result.type === SEARCH_ITEM_TYPE.BOOKMARK &&
+        best.type === SEARCH_ITEM_TYPE.HISTORY)
+    ) {
+      page.best = result;
+    }
+    if (result.tabId !== undefined && (!tab || score < commandScore(tab.score))) {
+      page.tab = result;
+    }
+    pages.set(result.url, page);
+  }
+
+  return Array.from(pages.values(), ({ best, tab }) =>
+    tab && tab !== best ? { ...tab, score: best.score } : best,
+  );
+}
+
 function getPageCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedCommandQuery) {
   if (!parsedQuery.searchQuery) {
     return getInitialPageCommandItems(input, parsedQuery);
@@ -409,7 +435,11 @@ function getPageCommandItems(input: BuildCommandItemsInput, parsedQuery: ParsedC
     recentContext: input.recentContext,
   });
 
-  return searchResults.map((item) => toPageCommandItem(item, input.openStatsLookup, learningQuery));
+  const pages =
+    parsedQuery.target === "all" && !parsedQuery.actionForced
+      ? distinctPageResults(searchResults)
+      : searchResults;
+  return pages.map((item) => toPageCommandItem(item, input.openStatsLookup, learningQuery));
 }
 
 function toActionCommandItem(
