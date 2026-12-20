@@ -39,7 +39,7 @@
     "@iconify/json": "2.2.476",
     "@ngneat/falso": "8.0.2",
     "@playwright/test": "^1.60.0",
-    "@types/chrome": "0.1.42",
+    "@types/chrome": "0.3.10",
     "@types/node": "25.9.13",
     "@types/react": "19.2.15",
     "@types/react-dom": "19.2.3",
