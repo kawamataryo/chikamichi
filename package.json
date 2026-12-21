@@ -45,7 +45,7 @@
     "@types/react-dom": "19.2.3",
     "@types/webextension-polyfill": "^0.12.5",
     "autoprefixer": "^10.5.0",
-    "fuse.js": "7.3.0",
+    "fuse.js": "7.5.0",
     "knip": "^6.14.0",
     "lefthook": "2.1.6",
     "lint-staged": "17.0.5",
