@@ -43,8 +43,8 @@ importers:
         version: 3.6.0
     devDependencies:
       '@iconify/json':
-        specifier: 2.2.572
-        version: 2.2.572
+        specifier: 2.2.575
+        version: 2.2.575
       '@ngneat/falso':
         specifier: 8.0.2
         version: 8.0.2
@@ -416,8 +416,8 @@ packages:
     peerDependencies:
       hono: ^4
 
-  '@iconify/json@2.2.572':
-    resolution: {integrity: sha512-7AR72bTO+oTww6Zjjx3+AhGNMUWSfC7a3BhWCKFKb+Ib3YRPP/TTadfDeqpbKklt32jcbVZu+jVz108UuP7/pg==}
+  '@iconify/json@2.2.575':
+    resolution: {integrity: sha512-+ly28wgkv7h3/IAt14ij0kWNl3vnNILYt+dBHjor7E24USqHNJCHn7u4jM8j02gq5UZ4Gi2OZUMijQZSYdpN7w==}
 
   '@iconify/types@2.0.0':
     resolution: {integrity: sha512-+wluvCrRhXrhyOmRDJ3q8mux9JkKy5SJ/v8ol2tu4FVjyYvtEzkc/3pK15ET6RKg4b4w4BmTk1+gsCUhf21Ykg==}
@@ -5551,7 +5551,7 @@ snapshots:
     dependencies:
       hono: 4.12.18
 
-  '@iconify/json@2.2.572':
+  '@iconify/json@2.2.575':
     dependencies:
       '@iconify/types': 2.0.0
       pathe: 2.0.3
